@@ -261,21 +261,51 @@ print(Te.shape)
 print(TeC.shape)
 
 # Token Generation
+# class SpectralSpatialTokenGeneration(tf.keras.layers.Layer):
+#     '''
+#     token generation for spectral and spatial features
+#     fully connected layer for spectral and spatial features
+#     '''
+#     def __init__(self, out_channels, **kwargs):
+#         super(SpectralSpatialTokenGeneration, self).__init__(**kwargs)
+#         self.spatial_tokens = Dense(out_channels)   # pytorch nn.Linear
+#         self.spectral_tokens = Dense(out_channels)
+#     def call(self, x):
+#         B, H, W, C = x.shape
+#         # Use tf.shape to handle dynamic batch dimension
+#         spatial_tokens = self.spatial_tokens(tf.reshape(tf.transpose(x, [0, 2, 3, 1]), [tf.shape(x)[0], H * W, C]))
+#         spectral_tokens = self.spectral_tokens(tf.reshape(tf.transpose(x, [0, 1, 2, 3]), [tf.shape(x)[0], H * W, C]))
+#         return spatial_tokens, spectral_tokens
+# Token Generation
+# Patch coordinates follow the SAME convention as extract_patches_at_coords():
+# target pixel is at local (H // 2, W // 2), including even-sized windows.
+def _target_token_index(height, width):
+    """Zero-based row-major index of the labeled target pixel in an HxW patch."""
+    return (height // 2) * width + (width // 2)
+
+def _flatten_hsi_tokens(x):
+    """Convert (batch, row, column, bands) to row-major (batch, H*W, bands).
+    Preserve all spectral bands together for each spatial location. In particular,
+    never transpose spatial and spectral dimensions before flattening.
+    """
+    shape = tf.shape(x)
+    return tf.reshape(x, [shape[0], shape[1] * shape[2], shape[3]])
+
+
 class SpectralSpatialTokenGeneration(tf.keras.layers.Layer):
-    '''
-    token generation for spectral and spatial features
-    fully connected layer for spectral and spatial features
-    '''
+    """Two independently learned embeddings of spatially aligned pixel spectra.
+    Both branches use the SAME row-major pixel order, so token i in each branch
+    corresponds to the same input pixel at fusion. Subsequent attention models
+    spatial context. No separate spatial convolution is claimed here.
+    """
     def __init__(self, out_channels, **kwargs):
-        super(SpectralSpatialTokenGeneration, self).__init__(**kwargs)
-        self.spatial_tokens = Dense(out_channels)   # pytorch nn.Linear
+        super().__init__(**kwargs)
+        self.spatial_tokens = Dense(out_channels)
         self.spectral_tokens = Dense(out_channels)
+
     def call(self, x):
-        B, H, W, C = x.shape
-        # Use tf.shape to handle dynamic batch dimension
-        spatial_tokens = self.spatial_tokens(tf.reshape(tf.transpose(x, [0, 2, 3, 1]), [tf.shape(x)[0], H * W, C]))
-        spectral_tokens = self.spectral_tokens(tf.reshape(tf.transpose(x, [0, 1, 2, 3]), [tf.shape(x)[0], H * W, C]))
-        return spatial_tokens, spectral_tokens
+        pixel_spectra = _flatten_hsi_tokens(x)
+        return self.spatial_tokens(pixel_spectra), self.spectral_tokens(pixel_spectra)
 
 
 # Fast Kolomgorov Arnold Network
