@@ -1,40 +1,36 @@
+ablation.py
+baseline_benchmark.py
+benchmark_fkan.py
+cross_atn.py
+main_ssm_ablation.py
+baseline_disjoint_mamba.py
+baseline_original.py
 hsi_datasets/
 *.log
 *.ckpt  
-/paper/*
-!/paper/repose_filled.tex
-!/paper/highlighted_filled.tex
-!/paper/clean_filled.tex
-!/paper/revision_audit.md
-!/paper/revision_changes.diff
-!/paper/revision_assets/
-/paper/revision_assets/*
-!/paper/revision_assets/tables/
-!/paper/revision_assets/figures/
-!/paper/revision_assets/ieeeaccess_revision.cls
-!/paper/revision_assets/support/
-/paper/revision_assets/tables/*
-!/paper/revision_assets/tables/*.tex
-/paper/revision_assets/figures/*
-!/paper/revision_assets/figures/*.png
-!/paper/revision_assets/figures/*.json
 .vscode/
 __pycache__/
 models/
-revision_artifacts/
-revision/tools/
-revision/qa/
-revision/*.log
-!/revision/reference/models/
-!/revision/reference/models/*.py
+# Results files
 reviwer_results_disjoint/*
 reviwer_results_disjoint.zip
 baseline_32_8_56/*
 /KanMamba_8_chnal_32_bs_56/
 /KanMamba_8_chnal_32_bs_56_buffer_32/
-/baseline_32_8_56/
-KanMamba__center_mean_way8_chnal_32_bs_56/
-KanMamba_8_chnal_32_bs_56_strict_disjoint/
-KanMamba_8_chnal_32_bs_56_block40/
-KanMamba_8_chnal_32_bs_56_ split_42_blocksize_16/
-KanMamba_8_chnal_32_bs_56_ split_42_32/
+/Prev_res/*
+fkanmamba_ablation_v1/*
+baseline_32_8_56_greedy_disjoint_block32/
+fkanmamba_ablation/ 
+FKANMamab_12_greedy_disjoint.zip/
+benchmark_baseline_efficiency/*
+fkanmamba_ablation_results/*
+FKANMamba_SSM_ablation/*
+
+
+# Ignore all zip files
+*.zip
+# Ignore all shell files
+benchmark.sh
+dff_abli.sh
+dff_mamba.sh
+run_ssm_ablation.sh

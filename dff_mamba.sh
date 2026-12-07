@@ -1,90 +1,192 @@
 #!/usr/bin/env bash
-# Reproducible Reviewer 2 evaluation; no changes to FKANMamba or baseline architecture.
+# Baseline sweep matching main.py's internally generated greedy-block disjoint split.
+# Baseline architectures, optimizer, PCA and training routines are not changed here.
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-export QT_QPA_PLATFORM=offscreen MPLBACKEND=Agg TF_FORCE_GPU_ALLOW_GROWTH=true PYTHONUNBUFFERED=1
 
-GPU_IDS="${GPU_IDS:-0}"
+export QT_QPA_PLATFORM=offscreen
+export MPLBACKEND=Agg
+export TF_FORCE_GPU_ALLOW_GROWTH=true
+export PYTHONUNBUFFERED=1
+
+PYTHON_SCRIPT="${PYTHON_SCRIPT:-baseline_mamba.py}"
 DATA_DIR="${DATA_DIR:-./hsi_datasets}"
-DATASETS="${DATASETS:-PI QUH TH HC HH}"
-SEEDS="${SEEDS:-42 123 2024 3407 777}"
-WINDOW_SIZE="${WINDOW_SIZE:-12}"
+GPU_IDS="${GPU_IDS:-0}"
+EPOCHS="${EPOCHS:-50}"
+RUN_MODE="${RUN_MODE:-train}"     # train | split_only
+MODELS="${MODELS:- MulMamba SSFormer Hybrid_ViT DSST MorpMamba WaveMamba}"     # e.g. MulMamba SSFormer Hybrid_ViT DSST MorpMamba WaveMamba
+
+# Mirror main.py's default sweep. Override via environment variables if needed.
+DATASETS="${DATASETS:-PI}" #PI QUH TH HH
+WINDOW_SIZES="${WINDOW_SIZES:-12}"
+BLOCK_SIZES="${BLOCK_SIZES:-32}"
+SEEDS="${SEEDS:- 3407 777}" # 42 123 2024 3407 777
 DL_METHOD="${DL_METHOD:-PCA}"
 NUMBER_OF_BANDS="${NUMBER_OF_BANDS:-15}"
 BATCH_SIZE="${BATCH_SIZE:-56}"
-EPOCHS="${EPOCHS:-50}"
 TRAIN_RATIO="${TRAIN_RATIO:-0.50}"
 VALIDATION_RATIO="${VALIDATION_RATIO:-0.50}"
 TEST_RATIO="${TEST_RATIO:-0.90}"
-SPLIT_PROTOCOL="${SPLIT_PROTOCOL:-blocks}"
-RUN_MODE="${RUN_MODE:-train}"
-[[ "$SPLIT_PROTOCOL" == blocks || "$SPLIT_PROTOCOL" == connected ]] || { echo 'SPLIT_PROTOCOL must be blocks or connected' >&2; exit 2; }
-[[ "$RUN_MODE" == train || "$RUN_MODE" == split_only ]] || { echo 'RUN_MODE must be train or split_only' >&2; exit 2; }
-[[ "$EPOCHS" =~ ^[1-9][0-9]*$ ]] || { echo 'EPOCHS must be a positive integer' >&2; exit 2; }
-[[ "$WINDOW_SIZE" =~ ^[1-9][0-9]*$ ]] || { echo 'WINDOW_SIZE must be a positive integer' >&2; exit 2; }
-read -r -a datasets <<< "$DATASETS"
-read -r -a seeds <<< "$SEEDS"
-(( ${#datasets[@]} > 0 && ${#seeds[@]} > 0 )) || { echo 'Specify at least one dataset and seed' >&2; exit 2; }
-for seed in "${seeds[@]}"; do [[ "$seed" =~ ^[0-9]+$ ]] || { echo "Bad SEED=$seed" >&2; exit 2; }; done
-mkdir -p logs
 
-PYTHON_SCRIPT="${PYTHON_SCRIPT:-baseline_mamba.py}"
-MODELS="${MODELS:-MulMamba}" # MorpMamba SSFormer Hybrid_ViT DSST WaveMamba
-FKAN_PROJECT_DIR="${FKAN_PROJECT_DIR:-$(pwd)}"
-MAIN_RESULTS_ROOT="${MAIN_RESULTS_ROOT:-KanMamba_8_chnal_32_bs_${BATCH_SIZE}}"
-MAIN_ARCH_TAG="${MAIN_ARCH_TAG:-original}"
-REFERENCE_SPLIT="${REFERENCE_SPLIT:-}"
+case "$RUN_MODE" in
+  train) flags=(--deterministic) ;;
+  split_only) flags=(--verify_split_only) ;;
+  *) echo "RUN_MODE must be train or split_only" >&2; exit 2 ;;
+esac
+
+[[ -f "$PYTHON_SCRIPT" ]] || { echo "Missing baseline Python script: $PYTHON_SCRIPT" >&2; exit 2; }
+[[ -d "$DATA_DIR" ]] || { echo "Missing dataset directory: $DATA_DIR" >&2; exit 2; }
+
+read -r -a datasets <<< "$DATASETS"
+read -r -a window_sizes <<< "$WINDOW_SIZES"
+read -r -a block_sizes <<< "$BLOCK_SIZES"
+read -r -a seeds <<< "$SEEDS"
 read -r -a models <<< "$MODELS"
-(( ${#models[@]} > 0 )) || { echo 'Empty MODELS' >&2; exit 2; }
-for model in "${models[@]}"; do
-  case "$model" in MorpMamba|SSFormer|Hybrid_ViT|DSST|WaveMamba|MulMamba) ;; *) echo "Unknown baseline $model" >&2; exit 2;; esac
-done
-[[ -f "$PYTHON_SCRIPT" ]] || { echo "Missing $PYTHON_SCRIPT" >&2; exit 2; }
-[[ -d "$DATA_DIR" ]] || { echo "Missing $DATA_DIR" >&2; exit 2; }
-if [[ "$TEST_RATIO" != 0.90 && "$TEST_RATIO" != 0.9 ]]; then
-  echo 'Baseline result directory convention requires TEST_RATIO=0.90' >&2; exit 2
-fi
-if [[ -n "$REFERENCE_SPLIT" ]] && (( ${#datasets[@]} != 1 || ${#seeds[@]} != 1 )); then
-  echo 'REFERENCE_SPLIT may only be used with one dataset and one seed' >&2; exit 2
-fi
-if [[ "$RUN_MODE" == split_only ]]; then flags=(--verify_split_only); models=("${models[0]}");
-else flags=(--deterministic); fi
+(( ${#datasets[@]} && ${#window_sizes[@]} && ${#block_sizes[@]} && ${#seeds[@]} && ${#models[@]} )) || {
+  echo "DATASETS, WINDOW_SIZES, BLOCK_SIZES, SEEDS and MODELS must not be empty" >&2
+  exit 2
+}
+
+# Split verification needs only one model because the split is model-independent.
+if [[ "$RUN_MODE" == split_only ]]; then models=("${models[0]}"); fi
+
+mkdir -p logs
 for dataset in "${datasets[@]}"; do
-  for seed in "${seeds[@]}"; do
-    if [[ -n "$REFERENCE_SPLIT" ]]; then split_file="$REFERENCE_SPLIT";
-    else
-      if [[ "$SPLIT_PROTOCOL" == blocks ]]; then split_dir="split_${seed}";
-      else split_dir="split_${seed}_connected_patchsafe"; fi
-      split_file="$FKAN_PROJECT_DIR/$MAIN_RESULTS_ROOT/$dataset/$WINDOW_SIZE/$MAIN_ARCH_TAG/$split_dir/seed_${seed}/disjoint_spatial_split.npz"
-    fi
-    [[ -f "$split_file" ]] || { echo "Missing FKAN $SPLIT_PROTOCOL split: $split_file" >&2; exit 2; }
-    for model in "${models[@]}"; do
-      logfile="logs/baseline_${model}_${dataset}_${SPLIT_PROTOCOL}_ws${WINDOW_SIZE}_split${seed}_model${seed}_$(date +%Y%m%d_%H%M%S).log"
-      echo "Baseline=$model Dataset=$dataset Protocol=$SPLIT_PROTOCOL WS=$WINDOW_SIZE split_seed=$seed model_seed=$seed"
-      echo "Reference split=$split_file"
-      if PYTHONHASHSEED="$seed" CUDA_VISIBLE_DEVICES="$GPU_IDS" \
-         python -u "$PYTHON_SCRIPT" \
-           --model "$model" --dataset "$dataset" --window_size "$WINDOW_SIZE" \
-           --dl_method "$DL_METHOD" --number_of_bands "$NUMBER_OF_BANDS" \
-           --batch_size "$BATCH_SIZE" --epochs "$EPOCHS" \
-           --train_ratio "$TRAIN_RATIO" --validation_ratio "$VALIDATION_RATIO" --test_ratio "$TEST_RATIO" \
-           --seed "$seed" --split_seed "$seed" --data_dir "$DATA_DIR" \
-           --reference_split "$split_file" --expected_split_protocol "$SPLIT_PROTOCOL" \
-           "${flags[@]}" 2>&1 | tee "$logfile"; then
-         echo "SUCCESS $model / $dataset / $SPLIT_PROTOCOL / seed=$seed"
-         if [[ "$RUN_MODE" == train ]]; then
-           output_root="baseline_32_8_${BATCH_SIZE}/${dataset}/0.9/${WINDOW_SIZE}/split_${SPLIT_PROTOCOL}_${seed}/seed_${seed}"
-           summary="$output_root/all_models_results.json"
-           [[ -f "$summary" ]] || { echo "Missing model summary: $summary" >&2; exit 2; }
-           cp "$summary" "$output_root/all_models_results_${model}.json"
-         fi
-       else
-         echo "FAILED: $model / $dataset / $seed; inspect $logfile" >&2
-         exit 1
-       fi
+  for window_size in "${window_sizes[@]}"; do
+    for block_size in "${block_sizes[@]}"; do
+      for split_seed in "${seeds[@]}"; do
+        model_seed="${MODEL_SEED:-$split_seed}"
+        for model in "${models[@]}"; do
+          stamp="$(date +%Y%m%d_%H%M%S)"
+          log="logs/baseline_${model}_${dataset}_disjoint_ws${window_size}_block${block_size}_split${split_seed}_model${model_seed}_${stamp}.log"
+          echo "Baseline=$model dataset=$dataset WS=$window_size block=$block_size split_seed=$split_seed model_seed=$model_seed GPU=$GPU_IDS run=$RUN_MODE"
+          if PYTHONHASHSEED="$model_seed" CUDA_VISIBLE_DEVICES="$GPU_IDS" \
+              python -u "$PYTHON_SCRIPT" \
+                --model "$model" --dataset "$dataset" --window_size "$window_size" \
+                --block_size "$block_size" \
+                --dl_method "$DL_METHOD" --number_of_bands "$NUMBER_OF_BANDS" \
+                --batch_size "$BATCH_SIZE" --epochs "$EPOCHS" \
+                --seed "$model_seed" --split_seed "$split_seed" \
+                --train_ratio "$TRAIN_RATIO" --validation_ratio "$VALIDATION_RATIO" --test_ratio "$TEST_RATIO" \
+                --data_dir "$DATA_DIR" \
+                "${flags[@]}" 2>&1 | tee "$log"; then
+            echo "SUCCESS: $model $dataset WS=$window_size block=$block_size split=$split_seed model_seed=$model_seed"
+          else
+            rc=$?
+            echo "FAILED (exit $rc): $model $dataset WS=$window_size block=$block_size split=$split_seed; log=$log" >&2
+            exit "$rc"
+          fi
+        done
+      done
     done
   done
 done
+printf 'Completed baseline disjoint sweep.\n'
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+#!/usr/bin/env bash
+# # Reproducible Reviewer 2 evaluation; no changes to FKANMamba or baseline architecture.
+# set -Eeuo pipefail
+# cd "$(dirname "${BASH_SOURCE[0]}")"
+# export QT_QPA_PLATFORM=offscreen MPLBACKEND=Agg TF_FORCE_GPU_ALLOW_GROWTH=true PYTHONUNBUFFERED=1
+
+# GPU_IDS="${GPU_IDS:-0}"
+# DATA_DIR="${DATA_DIR:-./hsi_datasets}"
+# DATASETS="${DATASETS:-PI QUH TH HC HH}"
+# SEEDS="${SEEDS:-42 123 2024 3407 777}"
+# WINDOW_SIZE="${WINDOW_SIZE:-12}"
+# DL_METHOD="${DL_METHOD:-PCA}"
+# NUMBER_OF_BANDS="${NUMBER_OF_BANDS:-15}"
+# BATCH_SIZE="${BATCH_SIZE:-56}"
+# EPOCHS="${EPOCHS:-50}"
+# TRAIN_RATIO="${TRAIN_RATIO:-0.50}"
+# VALIDATION_RATIO="${VALIDATION_RATIO:-0.50}"
+# TEST_RATIO="${TEST_RATIO:-0.90}"
+# SPLIT_PROTOCOL="${SPLIT_PROTOCOL:-blocks}"
+# RUN_MODE="${RUN_MODE:-train}"
+# [[ "$SPLIT_PROTOCOL" == blocks || "$SPLIT_PROTOCOL" == connected ]] || { echo 'SPLIT_PROTOCOL must be blocks or connected' >&2; exit 2; }
+# [[ "$RUN_MODE" == train || "$RUN_MODE" == split_only ]] || { echo 'RUN_MODE must be train or split_only' >&2; exit 2; }
+# [[ "$EPOCHS" =~ ^[1-9][0-9]*$ ]] || { echo 'EPOCHS must be a positive integer' >&2; exit 2; }
+# [[ "$WINDOW_SIZE" =~ ^[1-9][0-9]*$ ]] || { echo 'WINDOW_SIZE must be a positive integer' >&2; exit 2; }
+# read -r -a datasets <<< "$DATASETS"
+# read -r -a seeds <<< "$SEEDS"
+# (( ${#datasets[@]} > 0 && ${#seeds[@]} > 0 )) || { echo 'Specify at least one dataset and seed' >&2; exit 2; }
+# for seed in "${seeds[@]}"; do [[ "$seed" =~ ^[0-9]+$ ]] || { echo "Bad SEED=$seed" >&2; exit 2; }; done
+# mkdir -p logs
+
+# PYTHON_SCRIPT="${PYTHON_SCRIPT:-baseline_mamba.py}"
+# MODELS="${MODELS:-MulMamba}" # MorpMamba SSFormer Hybrid_ViT DSST WaveMamba
+# FKAN_PROJECT_DIR="${FKAN_PROJECT_DIR:-$(pwd)}"
+# MAIN_RESULTS_ROOT="${MAIN_RESULTS_ROOT:-KanMamba_8_chnal_32_bs_${BATCH_SIZE}}"
+# MAIN_ARCH_TAG="${MAIN_ARCH_TAG:-original}"
+# REFERENCE_SPLIT="${REFERENCE_SPLIT:-}"
+# read -r -a models <<< "$MODELS"
+# (( ${#models[@]} > 0 )) || { echo 'Empty MODELS' >&2; exit 2; }
+# for model in "${models[@]}"; do
+#   case "$model" in MorpMamba|SSFormer|Hybrid_ViT|DSST|WaveMamba|MulMamba) ;; *) echo "Unknown baseline $model" >&2; exit 2;; esac
+# done
+# [[ -f "$PYTHON_SCRIPT" ]] || { echo "Missing $PYTHON_SCRIPT" >&2; exit 2; }
+# [[ -d "$DATA_DIR" ]] || { echo "Missing $DATA_DIR" >&2; exit 2; }
+# if [[ "$TEST_RATIO" != 0.90 && "$TEST_RATIO" != 0.9 ]]; then
+#   echo 'Baseline result directory convention requires TEST_RATIO=0.90' >&2; exit 2
+# fi
+# if [[ -n "$REFERENCE_SPLIT" ]] && (( ${#datasets[@]} != 1 || ${#seeds[@]} != 1 )); then
+#   echo 'REFERENCE_SPLIT may only be used with one dataset and one seed' >&2; exit 2
+# fi
+# if [[ "$RUN_MODE" == split_only ]]; then flags=(--verify_split_only); models=("${models[0]}");
+# else flags=(--deterministic); fi
+# for dataset in "${datasets[@]}"; do
+#   for seed in "${seeds[@]}"; do
+#     if [[ -n "$REFERENCE_SPLIT" ]]; then split_file="$REFERENCE_SPLIT";
+#     else
+#       if [[ "$SPLIT_PROTOCOL" == blocks ]]; then split_dir="split_${seed}";
+#       else split_dir="split_${seed}_connected_patchsafe"; fi
+#       split_file="$FKAN_PROJECT_DIR/$MAIN_RESULTS_ROOT/$dataset/$WINDOW_SIZE/$MAIN_ARCH_TAG/$split_dir/seed_${seed}/disjoint_spatial_split.npz"
+#     fi
+#     [[ -f "$split_file" ]] || { echo "Missing FKAN $SPLIT_PROTOCOL split: $split_file" >&2; exit 2; }
+#     for model in "${models[@]}"; do
+#       logfile="logs/baseline_${model}_${dataset}_${SPLIT_PROTOCOL}_ws${WINDOW_SIZE}_split${seed}_model${seed}_$(date +%Y%m%d_%H%M%S).log"
+#       echo "Baseline=$model Dataset=$dataset Protocol=$SPLIT_PROTOCOL WS=$WINDOW_SIZE split_seed=$seed model_seed=$seed"
+#       echo "Reference split=$split_file"
+#       if PYTHONHASHSEED="$seed" CUDA_VISIBLE_DEVICES="$GPU_IDS" \
+#          python -u "$PYTHON_SCRIPT" \
+#            --model "$model" --dataset "$dataset" --window_size "$WINDOW_SIZE" \
+#            --dl_method "$DL_METHOD" --number_of_bands "$NUMBER_OF_BANDS" \
+#            --batch_size "$BATCH_SIZE" --epochs "$EPOCHS" \
+#            --train_ratio "$TRAIN_RATIO" --validation_ratio "$VALIDATION_RATIO" --test_ratio "$TEST_RATIO" \
+#            --seed "$seed" --split_seed "$seed" --data_dir "$DATA_DIR" \
+#            --reference_split "$split_file" --expected_split_protocol "$SPLIT_PROTOCOL" \
+#            "${flags[@]}" 2>&1 | tee "$logfile"; then
+#          echo "SUCCESS $model / $dataset / $SPLIT_PROTOCOL / seed=$seed"
+#          if [[ "$RUN_MODE" == train ]]; then
+#            output_root="baseline_32_8_${BATCH_SIZE}/${dataset}/0.9/${WINDOW_SIZE}/split_${SPLIT_PROTOCOL}_${seed}/seed_${seed}"
+#            summary="$output_root/all_models_results.json"
+#            [[ -f "$summary" ]] || { echo "Missing model summary: $summary" >&2; exit 2; }
+#            cp "$summary" "$output_root/all_models_results_${model}.json"
+#          fi
+#        else
+#          echo "FAILED: $model / $dataset / $seed; inspect $logfile" >&2
+#          exit 1
+#        fi
+#     done
+#   done
+# done
 
 
 
